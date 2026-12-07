@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}校圈放行台{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="container topbar-inner">
+    <a class="brand" href="{{ url_for('wheel.index') }}">
+      <span class="brand-mark">轮</span>
+      <span class="brand-text">校圈放行台<small>Wheel Release · 张力连做推演</small></span>
+    </a>
+    <nav class="topnav">
+      <a href="{{ url_for('wheel.index') }}">工单列表</a>
+      <a class="btn btn-primary btn-sm" href="{{ url_for('wheel.order_new') }}">＋ 录入新工单</a>
+    </nav>
+  </div>
+</header>
+
+<main class="container main">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flashes">
+        {% for category, message in messages %}
+          <div class="flash flash-{{ category }}">
+            <span class="flash-icon">
+              {% if category == 'success' %}✓{% elif category == 'error' %}✕{% elif category == 'warning' %}!{% else %}i{% endif %}
+            </span>
+            <span>{{ message }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <span>校圈放行台 · Flask + SQLite 演示</span>
+    <span>规则：逐前缀累加最不利增减，任一端点越限即停止连做</span>
+  </div>
+</footer>
+</body>
+</html>

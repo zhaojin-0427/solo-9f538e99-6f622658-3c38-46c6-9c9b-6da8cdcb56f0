@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}页面不存在 · 校圈放行台{% endblock %}
+{% block content %}
+<section class="empty-card" style="text-align:center;padding:64px 24px">
+  <h1 style="font-size:48px;margin:0">404</h1>
+  <p>工单或放行单不存在，可能已被删除或链接有误。</p>
+  <a class="btn btn-primary" href="{{ url_for('wheel.index') }}">返回工单列表</a>
+</section>
+{% endblock %}

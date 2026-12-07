@@ -1,0 +1,20 @@
+services:
+  wheel-release:
+    build: .
+    image: wheel-release-demo:latest
+    container_name: wheel-release-demo
+    ports:
+      - "8000:8000"
+    environment:
+      WHEEL_DB_PATH: /app/data/wheel.db
+      WHEEL_SECRET_KEY: ${WHEEL_SECRET_KEY:-demo-wheel-release-secret-key}
+    volumes:
+      # SQLite 数据库文件落在宿主机 ./data，重启 / 重建容器不丢进度
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; raise SystemExit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s

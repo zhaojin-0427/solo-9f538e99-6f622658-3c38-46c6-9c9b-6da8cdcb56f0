@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}工单列表 · 校圈放行台{% endblock %}
+{% block content %}
+<section class="hero">
+  <div class="hero-text">
+    <h1>校圈工单：哪几步能连做，何时上量具复测？</h1>
+    <p>
+      录入固定顺序的步骤、每步对每根辐条的张力增减范围、各根限值与初测读数后，
+      系统从当前进度<strong>逐前缀累加最不利的增减</strong>，给出最多可连做步数；
+      凭放行单作业并回报实测，未做步骤作废后按实测值重新推演。
+    </p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="{{ url_for('wheel.order_new') }}">录入新工单</a>
+      <form method="post" action="{{ url_for('wheel.order_sample') }}" class="inline-form">
+        <input type="hidden" name="scenario" value="happy">
+        <button class="btn btn-ghost" type="submit">▶ 载入正常示例（可走完整闭环）</button>
+      </form>
+      <form method="post" action="{{ url_for('wheel.order_sample') }}" class="inline-form">
+        <input type="hidden" name="scenario" value="risk">
+        <button class="btn btn-ghost" type="submit">⚠ 载入越限预警示例</button>
+      </form>
+    </div>
+  </div>
+  <ol class="rule-strip">
+    <li><b>1 录入</b><span>≤12 步固定顺序<br>每步每辐条增减区间</span></li>
+    <li><b>2 算连做</b><span>最坏包络逐前缀检查<br>得出最多连做 K 步</span></li>
+    <li><b>3 开单作业</b><span>同一工单一张未回报单<br>可少领早复测 / 一次领完</span></li>
+    <li><b>4 凭单回报</b><span>报做到第几步＋实测<br>未做作废，从实测重算</span></li>
+  </ol>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <h2>我的校圈工单</h2>
+    <span class="muted">共 {{ cards|length }} 张</span>
+  </div>
+
+  {% if not cards %}
+    <div class="empty-card">
+      <p>还没有工单。可以先录入一张，或一键载入上方示例体验完整流程。</p>
+    </div>
+  {% else %}
+    <div class="order-grid">
+      {% for card in cards %}
+        {% set o = card.order %}
+        {% set p = card.plan %}
+        <a class="order-card state-{{ p.state }}" href="{{ url_for('wheel.order_detail', order_id=o.id) }}">
+          <div class="order-card-top">
+            <span class="order-code">{{ o.code }}</span>
+            {% if card.open_permit %}
+              <span class="badge badge-open">未回报单 {{ card.open_permit.permit_no }}</span>
+            {% elif p.state == 'done' %}
+              <span class="badge badge-done">已完工</span>
+            {% elif p.state == 'blocked' %}
+              <span class="badge badge-blocked">无法放行</span>
+            {% else %}
+              <span class="badge badge-ok">可放行</span>
+            {% endif %}
+          </div>
+          <h3 class="order-title">{{ o.title }}</h3>
+          <div class="progress-row">
+            <div class="progress-bar"><span style="width: {{ (o.progress / p.total * 100) if p.total else 0 }}%"></span></div>
+            <span class="progress-text">进度 {{ o.progress }}/{{ p.total }} 步</span>
+          </div>
+          <div class="order-card-foot">
+            {% if p.state == 'done' %}
+              <span class="kpi kpi-done">全部步骤完成</span>
+            {% elif p.state == 'blocked' %}
+              <span class="kpi kpi-blocked">最多连做 <b>0</b> 步 · {{ p.risks|length }} 条越限风险</span>
+            {% else %}
+              <span class="kpi kpi-ok">当前最多连做 <b>{{ p.max_k }}</b> 步 / 剩余 {{ p.remaining }} 步</span>
+            {% endif %}
+            <span class="enter">进入放行页 →</span>
+          </div>
+          <div class="order-time">更新于 {{ o.updated_at }}</div>
+        </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+</section>
+{% endblock %}

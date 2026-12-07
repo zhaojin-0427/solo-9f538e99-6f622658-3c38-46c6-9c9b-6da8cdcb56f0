@@ -1,0 +1,348 @@
+{% extends "base.html" %}
+{% block title %}{{ o.code }} · 校圈放行台{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="title-row">
+      <h1>{{ o.code }}</h1>
+      {% if open_permit %}
+        <span class="badge badge-open">有未回报放行单</span>
+      {% elif plan.state == 'done' %}
+        <span class="badge badge-done">已完工</span>
+      {% elif plan.state == 'blocked' %}
+        <span class="badge badge-blocked">暂无法放行</span>
+      {% else %}
+        <span class="badge badge-ok">可放行</span>
+      {% endif %}
+    </div>
+    <p class="muted">{{ o.title }} · 录入 {{ o.created_at }} · 最近更新 {{ o.updated_at }}</p>
+  </div>
+  <a class="btn btn-ghost" href="{{ url_for('wheel.index') }}">← 工单列表</a>
+</div>
+
+<div class="stat-row">
+  <div class="stat-card"><span class="stat-label">固定步骤</span><b>{{ plan.total }}</b><span class="stat-unit">步</span></div>
+  <div class="stat-card"><span class="stat-label">当前进度</span><b>{{ plan.progress }}</b><span class="stat-unit">步已完成</span></div>
+  <div class="stat-card"><span class="stat-label">剩余步骤</span><b>{{ plan.remaining }}</b><span class="stat-unit">步</span></div>
+  <div class="stat-card stat-k stat-{{ plan.state }}">
+    <span class="stat-label">从当前读数最多可连做</span>
+    <b class="k-number">{{ plan.max_k }}</b><span class="stat-unit">步</span>
+  </div>
+</div>
+
+<section class="card">
+  <h2 class="card-title">各根辐条：限值、初测与当前读数</h2>
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead>
+        <tr><th>辐条</th><th>张力下限</th><th>张力上限</th><th>初测读数</th><th>当前读数（推演基线）</th><th>读数状态</th></tr>
+      </thead>
+      <tbody>
+        {% for s in spokes %}
+          <tr class="row-state-{{ s.rstate }}">
+            <td><b>{{ s.code }}</b></td>
+            <td>{{ s.t_min|fmt }}</td>
+            <td>{{ s.t_max|fmt }}</td>
+            <td class="muted">{{ s.initial_reading|fmt }}</td>
+            <td><b class="reading-now">{{ s.reading|fmt }}</b></td>
+            <td>
+              {% if s.rstate == 'below' %}<span class="tag tag-bad">已低于下限</span>
+              {% elif s.rstate == 'above' %}<span class="tag tag-bad">已高于上限</span>
+              {% elif s.rstate == 'near' %}<span class="tag tag-warn">贴近限值</span>
+              {% else %}<span class="tag tag-ok">在限内</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2 class="card-title">逐步最坏累加推演</h2>
+  <p class="rule-note">
+    对每个连做前缀，第 k 步后每根辐条的可能张力区间为
+    <code>[当前读数 + Σ各步变化下限, 当前读数 + Σ各步变化上限]</code>。
+    要求<strong>每个前缀的两个端点都落在该辐条限值内</strong>；第一个越限前缀之前的步数即为最多可连做步数。
+    表中数字为该前缀的最不利区间端点，红色芯片表示该前缀已无法保证。
+  </p>
+  {% if plan.remaining == 0 %}
+    <div class="panel panel-done">✅ 全部 {{ plan.total }} 个步骤均已完成，无需继续放行。</div>
+  {% else %}
+    <div class="verdict-banner verdict-{{ plan.state }}">
+      {% if plan.state == 'releasable' %}
+        <div class="verdict-main">结论：从第 {{ plan.progress + 1 }} 步起，<strong>最多可连续做 {{ plan.max_k }} 步</strong>。</div>
+        <div class="verdict-sub">
+          这 {{ plan.max_k }} 步的所有前缀、所有辐条的最不利端点均在限内；
+          建议连做到第 {{ plan.max_k }} 步前上量具复测，或主动少领几步提前复测。
+        </div>
+      {% else %}
+        <div class="verdict-main">结论：后面还有 {{ plan.remaining }} 步，但按当前读数做最坏累加，<strong>连做 0 步也无法保证在限内</strong>。</div>
+        <div class="verdict-sub">系统已保留全部读数与进度；请先按下方“可能越限的辐条”处理，再凭新实测回报或重新建单。</div>
+      {% endif %}
+    </div>
+    <div class="table-scroll">
+      <table class="data-table projection-table">
+        <thead>
+          <tr><th style="width:90px">连做前缀</th><th style="width:230px">对应固定步骤</th><th>各辐条最不利累计区间（下端 ~ 上端）</th><th style="width:90px">判定</th></tr>
+        </thead>
+        <tbody>
+          {% for p in plan.prefixes %}
+            <tr class="{{ 'row-bad' if not p.safe else '' }}">
+              <td><b>前 {{ p.k }} 步</b></td>
+              <td>第 {{ p.seq }} 步 · {{ p.name }}</td>
+              <td>
+                <div class="chip-wrap">
+                  {% for r in p.spokes %}
+                    <span class="chip {{ 'chip-bad' if (not r.lo_ok or not r.hi_ok) else 'chip-ok' }}"
+                          title="{{ r.code }}｜限值 [{{ r.t_min|fmt }}, {{ r.t_max|fmt }}]｜最不利区间 [{{ r.lo_end|fmt }}, {{ r.hi_end|fmt }}]｜下限裕度 {{ r.lo_margin|fmt }}，上限裕度 {{ r.hi_margin|fmt }}">
+                      <span class="chip-code">{{ r.code }}</span>
+                      <span class="chip-vals">{{ r.lo_end|fmt }}~{{ r.hi_end|fmt }}</span>
+                      {% if not r.lo_ok %}<span class="chip-flag">↓越下限</span>{% endif %}
+                      {% if not r.hi_ok %}<span class="chip-flag">↑越上限</span>{% endif %}
+                    </span>
+                  {% endfor %}
+                </div>
+              </td>
+              <td>{% if p.safe %}<span class="tag tag-ok">在限内</span>{% else %}<span class="tag tag-bad">会越限</span>{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+{% if plan.state == 'blocked' and plan.risks %}
+<section class="card risk-card" id="risk-panel">
+  <h2 class="card-title">⚠ 可能越限的辐条（读数已保留）</h2>
+  <div class="table-scroll">
+    <table class="data-table risk-table">
+      <thead>
+        <tr><th>辐条</th><th>风险方向</th><th>限值</th><th>最不利投影</th><th>相对当前累计</th><th>出现位置</th><th>含义</th></tr>
+      </thead>
+      <tbody>
+        {% for r in plan.risks %}
+          <tr class="row-bad">
+            <td><b>{{ r.code }}</b></td>
+            <td><span class="tag tag-bad">{{ r.kind_label }}</span></td>
+            <td>{{ r.limit|fmt }}</td>
+            <td><b class="risk-proj">{{ r.projected|fmt }}</b></td>
+            <td class="{{ 'neg' if r.delta < 0 else 'pos' }}">{{ r.delta|signed }}</td>
+            <td>
+              {% if r.at_baseline %}<span class="tag tag-bad">当前读数已越限</span>
+              {% else %}第 {{ r.prefix_k }} 个连做前缀 · 第 {{ r.seq }} 步「{{ r.step_name }}」{% endif %}
+            </td>
+            <td class="risk-meaning">
+              {% if r.at_baseline %}
+                最新实测已超出{{ '下限' if r.kind == 'below_min' else '上限' }}，应先重新校正并上量具复测。
+              {% elif r.kind == 'below_min' %}
+                该步起若按各步最不利减量累加，张力将跌到下限以下（投影 {{ r.projected|fmt }} &lt; {{ r.limit|fmt }}）。
+              {% else %}
+                该步起若按各步最不利增量累加，张力将冲到上限以上（投影 {{ r.projected|fmt }} &gt; {{ r.limit|fmt }}）。
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<section class="card action-card" id="release-panel">
+  <h2 class="card-title">放行单（同一工单同时只留一张未回报单）</h2>
+
+  {% if open_permit %}
+    <div class="permit-panel" id="permit-panel">
+      <div class="permit-head">
+        <div class="permit-head-line">
+          <span class="badge badge-open">未回报</span>
+          <b class="permit-no">{{ open_permit.permit_no }}</b>
+        </div>
+        <span class="muted">开单时间 {{ open_permit.created_at }} · 基准进度：第 {{ open_permit.start_progress }} 步后</span>
+      </div>
+
+      <div class="permit-meta">
+        <div class="meta-item"><span class="muted">本次领取</span><b>{{ open_permit.claim }} 步</b></div>
+        <div class="meta-item meta-steps">
+          <span class="muted">覆盖的固定步骤</span>
+          <ol class="covered-steps">
+            {% for st in covered %}<li>第 {{ st.seq }} 步 · {{ st.name }}</li>{% endfor %}
+          </ol>
+        </div>
+      </div>
+
+      <form method="post" action="{{ url_for('wheel.permit_report', permit_id=open_permit.id) }}" class="report-form" id="report-panel">
+        <h3>凭单回报：报做到哪一步，并录入每根辐条的实测张力</h3>
+        <div class="field">
+          <label for="done-select">实际完成步数（0 ～ 领取的 {{ open_permit.claim }} 步）</label>
+          <select name="done" id="done-select">
+            {% for d in range(0, open_permit.claim + 1) %}
+              <option value="{{ d }}" {% if d == open_permit.claim %}selected{% endif %}>
+                完成 {{ d }} 步{% if d == 0 %}（未施工，仅上量具复测）{% elif d == open_permit.claim %}（领的步骤全部做完）{% else %}（提前复测）{% endif %}
+              </option>
+            {% endfor %}
+          </select>
+          <p class="hint">少做的领取步骤会立即作废；提交后从本次实测值重新计算最多可连做步数。</p>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table reading-input-table">
+            <thead><tr><th>辐条</th><th>限值 [下限, 上限]</th><th>量具实测读数 *</th><th>即时提示</th></tr></thead>
+            <tbody>
+              {% for s in spokes %}
+                <tr>
+                  <td><b>{{ s.code }}</b></td>
+                  <td class="muted">{{ s.t_min|fmt }} ~ {{ s.t_max|fmt }}</td>
+                  <td>
+                    <input type="number" step="any" name="reading_{{ s.id }}" required
+                           value="{{ s.reading|fmt }}" class="reading-input"
+                           data-min="{{ s.t_min }}" data-max="{{ s.t_max }}">
+                  </td>
+                  <td class="live-hint" data-hint-for="{{ s.id }}"></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <label class="field note-field"><span>备注（可选）</span>
+          <input type="text" name="note" maxlength="120" placeholder="如：完成第 2 步后复测，S3 偏紧已微调">
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-lg">提交回报 · 作废未做部分并重算</button>
+        </div>
+        <p class="hint">旧放行单重复提交不会改变读数与进度（服务端按单据状态幂等忽略）。</p>
+      </form>
+    </div>
+
+  {% elif plan.state == 'releasable' %}
+    <form method="post" action="{{ url_for('wheel.permit_create', order_id=o.id) }}" class="issue-form">
+      <p class="issue-lead">当前没有未回报放行单。选择本次领取的连做步数——所选步数已通过最坏累加校验：</p>
+      <div class="claim-options">
+        {% for n in range(1, plan.max_k + 1) %}
+          <label class="claim-option">
+            <input type="radio" name="claim" value="{{ n }}" {% if n == plan.max_k %}checked{% endif %}>
+            <span class="claim-num">{{ n }}</span>
+            <span class="claim-label">
+              {% if n == plan.max_k %}一次领完安全上限（{{ plan.max_k }} 步）
+              {% elif n == 1 %}只领 1 步，做完立刻复测
+              {% else %}连做 {{ n }} 步后复测{% endif %}
+            </span>
+          </label>
+        {% endfor %}
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary btn-lg">发放放行单</button>
+      </div>
+      <p class="hint">同一工单同一时间只允许一张未回报放行单；开单后请在本页凭单回报。</p>
+    </form>
+
+  {% elif plan.state == 'blocked' %}
+    <div class="panel panel-blocked">
+      <h3>⛔ 暂不能发放新的放行单</h3>
+      <p>剩余 {{ plan.remaining }} 步在当前读数下无法通过“最不利增减始终在限内”的校验。上方风险表已指出可能越限的辐条、方向与投影值；当前读数和进度均保留。</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="{{ url_for('wheel.order_new') }}">录入调整后的新工单</a>
+        <form method="post" action="{{ url_for('wheel.order_sample') }}" class="inline-form">
+          <input type="hidden" name="scenario" value="happy">
+          <button class="btn btn-ghost" type="submit">打开正常闭环示例</button>
+        </form>
+      </div>
+    </div>
+
+  {% else %}
+    <div class="panel panel-done">
+      <h3>✅ 工单已完工</h3>
+      <p>全部 {{ plan.total }} 个固定步骤均已凭单回报完成。下方保留放行单历史与测量记录。</p>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="card-title">放行单历史（{{ permits|length }}）</h2>
+  {% if not permits %}
+    <p class="muted">尚未发放过放行单。</p>
+  {% else %}
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr><th>放行单号</th><th>领取</th><th>起始进度</th><th>状态</th><th>回报完成</th><th>开单时间</th><th>回报时间</th><th>实测读数</th></tr>
+        </thead>
+        <tbody>
+          {% for p in permits %}
+            <tr id="permit-{{ p.id }}" class="{{ 'row-open' if p.status == 'open' else '' }}">
+              <td><b>{{ p.permit_no }}</b></td>
+              <td>{{ p.claim }} 步</td>
+              <td>第 {{ p.start_progress }} 步后</td>
+              <td>
+                {% if p.status == 'open' %}<span class="badge badge-open">未回报</span>
+                {% else %}<span class="badge badge-reported">已回报</span>{% endif %}
+              </td>
+              <td>{% if p.done is not none %}{{ p.done }} 步{% else %}—{% endif %}</td>
+              <td class="muted nowrap">{{ p.created_at }}</td>
+              <td class="muted nowrap">{{ p.reported_at or '—' }}</td>
+              <td>
+                {% if p.report %}
+                  <details class="report-details">
+                    <summary>查看 {{ p.report.readings|length }} 根读数{% if p.report.done is not none %}（完成 {{ p.report.done }} 步）{% endif %}</summary>
+                    <ul class="reading-list">
+                      {% for sid_s, val in p.report.readings.items() %}
+                        {% set sid = sid_s|int %}
+                        <li>{{ spoke_map[sid].code if sid in spoke_map else '辐条#' ~ sid }}：<b>{{ val|fmt }}</b></li>
+                      {% endfor %}
+                    </ul>
+                    {% if p.report.note %}<p class="hint">备注：{{ p.report.note }}</p>{% endif %}
+                  </details>
+                {% else %}—{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="card-title">测量记录（最近 {{ measurements|length }} 条）</h2>
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead><tr><th>时间</th><th>来源</th><th>记录时进度</th><th>关联放行单</th><th>辐条读数</th></tr></thead>
+      <tbody>
+        {% for m in measurements %}
+          <tr>
+            <td class="muted nowrap">{{ m.created_at }}</td>
+            <td>{% if m.source == 'initial' %}<span class="tag tag-initial">初测</span>{% else %}<span class="tag tag-report">回报实测</span>{% endif %}</td>
+            <td>第 {{ m.progress }} 步后</td>
+            <td class="muted">{{ m.permit_no or '—' }}</td>
+            <td>{{ spoke_map[m.spoke_id].code if m.spoke_id in spoke_map else '辐条#' ~ m.spoke_id }} = <b>{{ m.reading|fmt }}</b></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<script>
+(function () {
+  // 回报输入时即时提示是否已超出该辐条限值（仅前端提示，提交仍以后端推演为准）
+  document.querySelectorAll('.reading-input').forEach(function (inp) {
+    var hint = document.querySelector('[data-hint-for="' + inp.name.replace('reading_', '') + '"]');
+    function refresh() {
+      var v = parseFloat(inp.value);
+      if (!isFinite(v) || !hint) { hint.textContent = ''; return; }
+      var lo = parseFloat(inp.dataset.min), hi = parseFloat(inp.dataset.max);
+      if (v < lo) { hint.innerHTML = '<span class="tag tag-bad">低于下限</span>'; }
+      else if (v > hi) { hint.innerHTML = '<span class="tag tag-bad">高于上限</span>'; }
+      else if (v - lo < 0.08 * (hi - lo) || hi - v < 0.08 * (hi - lo)) {
+        hint.innerHTML = '<span class="tag tag-warn">贴近限值</span>';
+      } else { hint.innerHTML = '<span class="tag tag-ok">在限内</span>'; }
+    }
+    inp.addEventListener('input', refresh);
+    refresh();
+  });
+})();
+</script>
+{% endblock %}

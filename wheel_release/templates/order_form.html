@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}录入工单 · 校圈放行台{% endblock %}
+{% block content %}
+<section class="section">
+  <div class="page-head">
+    <div>
+      <h1>录入校圈工单</h1>
+      <p class="muted">步骤顺序固定、最多 {{ max_steps }} 步；每步对每根辐条填写张力变化区间 <code>[下限, 上限]</code>（减量填负数，如 <code>-6</code>；无变化填 <code>0</code> 或留空）。</p>
+    </div>
+    <a class="btn btn-ghost" href="{{ url_for('wheel.index') }}">← 返回列表</a>
+  </div>
+
+  {% if errors %}
+    <div class="flash flash-error" style="margin-bottom:16px">
+      <span class="flash-icon">✕</span>
+      <div>
+        <b>请修正以下 {{ errors|length }} 个问题：</b>
+        <ul class="error-list">
+          {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+        </ul>
+      </div>
+    </div>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('wheel.order_create') }}" class="entry-form" id="entry-form">
+    <div class="card">
+      <h2 class="card-title">工单信息</h2>
+      <div class="form-grid-2">
+        <label class="field">
+          <span>工单号 <em>*</em></span>
+          <input type="text" name="code" required maxlength="64"
+                 value="{{ form.code if form else '' }}" placeholder="如 WO-2026-001">
+        </label>
+        <label class="field">
+          <span>工单名称 / 车辆描述</span>
+          <input type="text" name="title" maxlength="120"
+                 value="{{ form.title if form else '' }}" placeholder="如 后轮校圈 · 城市通勤车">
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head-row">
+        <h2 class="card-title">辐条与张力限值（{{ spoke_count }} 根）</h2>
+        <div class="count-controls">
+          {% if spoke_count > 1 %}<a class="count-btn" href="{{ url_for('wheel.order_new', spokes=spoke_count-1, steps=step_count) }}">− 辐条</a>{% endif %}
+          {% if spoke_count < max_spokes %}<a class="count-btn" href="{{ url_for('wheel.order_new', spokes=spoke_count+1, steps=step_count) }}">＋ 辐条</a>{% endif %}
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table class="matrix-table spoke-table">
+          <thead>
+            <tr>
+              <th class="row-head">辐条</th>
+              {% for i in range(spoke_count) %}
+                <th>
+                  <div class="spoke-col-head">第 {{ i + 1 }} 根</div>
+                </th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th class="row-head">编号</th>
+              {% for i in range(spoke_count) %}
+                <td><input type="text" name="spoke_code_{{ i }}" maxlength="24"
+                           value="{{ (form.spokes[i].code if form and form.spokes[i] else 'S' ~ (i+1)) }}"></td>
+              {% endfor %}
+            </tr>
+            <tr>
+              <th class="row-head">张力下限</th>
+              {% for i in range(spoke_count) %}
+                <td><input type="number" step="any" name="spoke_min_{{ i }}" required
+                           value="{{ form.spokes[i].t_min if form and form.spokes[i] and form.spokes[i].t_min is not none else '' }}"
+                           placeholder="如 90"></td>
+              {% endfor %}
+            </tr>
+            <tr>
+              <th class="row-head">张力上限</th>
+              {% for i in range(spoke_count) %}
+                <td><input type="number" step="any" name="spoke_max_{{ i }}" required
+                           value="{{ form.spokes[i].t_max if form and form.spokes[i] and form.spokes[i].t_max is not none else '' }}"
+                           placeholder="如 130"></td>
+              {% endfor %}
+            </tr>
+            <tr>
+              <th class="row-head">初测读数</th>
+              {% for i in range(spoke_count) %}
+                <td><input type="number" step="any" name="spoke_init_{{ i }}" required
+                           value="{{ form.spokes[i].initial if form and form.spokes[i] and form.spokes[i].initial is not none else '' }}"
+                           placeholder="上量具的初始值"></td>
+              {% endfor %}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">限值与读数使用同一张力单位即可（如 N 或 kgf）；初测若已超出限值，系统会直接给出越限预警。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head-row">
+        <h2 class="card-title">固定顺序步骤 × 每步增减范围（{{ step_count }}/{{ max_steps }} 步）</h2>
+        <div class="count-controls">
+          {% if step_count > 1 %}<a class="count-btn" href="{{ url_for('wheel.order_new', spokes=spoke_count, steps=step_count-1) }}">− 步骤</a>{% endif %}
+          {% if step_count < max_steps %}<a class="count-btn" href="{{ url_for('wheel.order_new', spokes=spoke_count, steps=step_count+1) }}">＋ 步骤</a>{% endif %}
+          <button type="button" class="btn btn-secondary btn-sm" id="fill-sample">填入推荐示例（6 辐条 / 4 步）</button>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table class="matrix-table effect-table">
+          <thead>
+            <tr>
+              <th class="row-head step-col">步骤</th>
+              <th class="step-name-col">工序名称</th>
+              {% for i in range(spoke_count) %}
+                <th class="range-head">辐条 {{ i + 1 }}<br><span class="muted">减 ~ 增</span></th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for s in range(1, step_count + 1) %}
+              <tr>
+                <th class="row-head step-seq">{{ s }}</th>
+                <td class="step-name-cell">
+                  <input type="text" name="step_name_{{ s }}" maxlength="60"
+                         value="{{ form.steps[s-1].name if form and form.steps and s-1 < form.steps|length else '' }}"
+                         placeholder="第 {{ s }} 步做什么">
+                </td>
+                {% for i in range(spoke_count) %}
+                  {% set cell = form.steps[s-1].ranges[i] if form and form.steps and s-1 < form.steps|length and form.steps[s-1].ranges and i < form.steps[s-1].ranges|length else none %}
+                  <td>
+                    <div class="range-inputs">
+                      <input type="number" step="any" name="eff_{{ s }}_{{ i }}_lo" aria-label="第{{s}}步辐条{{i+1}}变化下限"
+                             value="{{ cell[0] if cell and cell[0] is not none else '' }}" placeholder="−">
+                      <span class="range-tilde">~</span>
+                      <input type="number" step="any" name="eff_{{ s }}_{{ i }}_hi" aria-label="第{{s}}步辐条{{i+1}}变化上限"
+                             value="{{ cell[1] if cell and cell[1] is not none else '' }}" placeholder="＋">
+                    </div>
+                  </td>
+                {% endfor %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">
+        每个格子两个数：该步做完后这根辐条张力可能的变化区间，左为最不利减量端、右为最不利增量端。
+        系统会把各步端点逐步累加，要求每个前缀的两端都仍在限值内。
+      </p>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary btn-lg">提交并计算可连做步数</button>
+      <a class="btn btn-ghost btn-lg" href="{{ url_for('wheel.index') }}">取消</a>
+    </div>
+  </form>
+</section>
+
+<script id="sample-data" type="application/json">{{ sample_json|tojson }}</script>
+<script>
+(function () {
+  var btn = document.getElementById('fill-sample');
+  var dataEl = document.getElementById('sample-data');
+  if (!btn || !dataEl) return;
+  btn.addEventListener('click', function () {
+    var d = JSON.parse(dataEl.textContent);
+    function set(name, value) {
+      var el = document.querySelector('[name="' + name + '"]');
+      if (el) el.value = value;
+    }
+    d.codes.forEach(function (c, i) { set('spoke_code_' + i, c); });
+    d.mins.forEach(function (v, i) { set('spoke_min_' + i, v); });
+    d.maxs.forEach(function (v, i) { set('spoke_max_' + i, v); });
+    d.inits.forEach(function (v, i) { set('spoke_init_' + i, v); });
+    d.names.forEach(function (n, si) { set('step_name_' + (si + 1), n); });
+    d.ranges.forEach(function (row, si) {
+      row.forEach(function (pair, i) {
+        set('eff_' + (si + 1) + '_' + i + '_lo', pair[0]);
+        set('eff_' + (si + 1) + '_' + i + '_hi', pair[1]);
+      });
+    });
+    btn.textContent = '已填入示例，可直接提交';
+  });
+})();
+</script>
+{% endblock %}
