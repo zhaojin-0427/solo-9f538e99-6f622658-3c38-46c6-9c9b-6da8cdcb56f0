@@ -173,7 +173,9 @@
         </div>
       </div>
 
-      <form method="post" action="{{ url_for('wheel.permit_report', permit_id=open_permit.id) }}" class="report-form" id="report-panel">
+      <form method="post" action="{{ url_for('wheel.permit_report', permit_id=open_permit.id) }}"
+            class="report-form" id="report-panel" data-permit-id="{{ open_permit.id }}"
+            data-permit-no="{{ open_permit.permit_no }}" data-claim="{{ open_permit.claim }}">
         <h3>凭单回报：报做到哪一步，并录入每根辐条的实测张力</h3>
         <div class="field">
           <label for="done-select">实际完成步数（0 ～ 领取的 {{ open_permit.claim }} 步）</label>
@@ -207,14 +209,19 @@
           </table>
         </div>
 
-        <label class="field note-field"><span>备注（可选）</span>
-          <input type="text" name="note" maxlength="120" placeholder="如：完成第 2 步后复测，S3 偏紧已微调">
+        <label class="field note-field" for="note-input"><span>备注（可选）</span>
+          <input type="text" id="note-input" name="note" maxlength="120" placeholder="如：完成第 2 步后复测，S3 偏紧已微调">
         </label>
         <div class="form-actions">
           <button type="submit" class="btn btn-primary btn-lg">提交回报 · 作废未做部分并重算</button>
         </div>
-        <p class="hint">旧放行单重复提交不会改变读数与进度（服务端按单据状态幂等忽略）。</p>
+        <p class="hint">
+          本页录入（实做步数、实测读数、备注）自动暂存在本标签页：回报被退回或刷新页面都会原样保留，可补填后主动重提；
+          成功入账后自动清除。旧放行单重复提交不会改变读数与进度（服务端按单据状态幂等忽略）。
+        </p>
       </form>
+      <!-- 另一端已报结时，由本页 JS 用标签页内暂存的录入在此渲染核对面板 -->
+      <div id="reconcile-host" aria-live="polite"></div>
     </div>
 
   {% elif plan.state == 'releasable' %}
@@ -325,24 +332,35 @@
   </div>
 </section>
 
-<script>
-(function () {
-  // 回报输入时即时提示是否已超出该辐条限值（仅前端提示，提交仍以后端推演为准）
-  document.querySelectorAll('.reading-input').forEach(function (inp) {
-    var hint = document.querySelector('[data-hint-for="' + inp.name.replace('reading_', '') + '"]');
-    function refresh() {
-      var v = parseFloat(inp.value);
-      if (!isFinite(v) || !hint) { hint.textContent = ''; return; }
-      var lo = parseFloat(inp.dataset.min), hi = parseFloat(inp.dataset.max);
-      if (v < lo) { hint.innerHTML = '<span class="tag tag-bad">低于下限</span>'; }
-      else if (v > hi) { hint.innerHTML = '<span class="tag tag-bad">高于上限</span>'; }
-      else if (v - lo < 0.08 * (hi - lo) || hi - v < 0.08 * (hi - lo)) {
-        hint.innerHTML = '<span class="tag tag-warn">贴近限值</span>';
-      } else { hint.innerHTML = '<span class="tag tag-ok">在限内</span>'; }
-    }
-    inp.addEventListener('input', refresh);
-    refresh();
-  });
-})();
+<script type="application/json" id="report-state-data">
+{
+  "spokes": [
+    {% for s in spokes %}
+      {"id": {{ s.id }}, "code": {{ s.code|tojson }}, "min": {{ s.t_min|tojson }}, "max": {{ s.t_max|tojson }}}{% if not loop.last %},{% endif %}
+    {% endfor %}
+  ],
+  "permits": [
+    {% for p in permits %}
+      {
+        "id": {{ p.id }},
+        "permitNo": {{ p.permit_no|tojson }},
+        "claim": {{ p.claim }},
+        "startProgress": {{ p.start_progress }},
+        "status": {{ p.status|tojson }},
+        "done": {% if p.done is none %}null{% else %}{{ p.done }}{% endif %},
+        "report": {% if p.report %}{
+          "done": {{ p.report.done }},
+          "note": {{ (p.report.note or '')|tojson }},
+          "readings": {
+            {% for sid_s, val in p.report.readings.items() %}
+              {{ sid_s|tojson }}: {{ val|tojson }}{% if not loop.last %},{% endif %}
+            {% endfor %}
+          }
+        }{% else %}null{% endif %}
+      }{% if not loop.last %},{% endif %}
+    {% endfor %}
+  ]
+}
 </script>
+<script src="{{ url_for('static', filename='report_draft.js') }}" defer></script>
 {% endblock %}

@@ -28,7 +28,8 @@ docker compose up --build
 - 容器内置 `HEALTHCHECK` 探测 `/healthz`；Compose 也声明了同样的健康检查。
 - 端口可用 `PORT` 之外的方式调整：修改 `docker-compose.yml` 的 `ports`（如 `8080:8000`）。
 - 可选环境变量：`WHEEL_DB_PATH`（数据库路径）、`WHEEL_SECRET_KEY`（会话签名密钥，
-  Compose 给了演示默认值，正式使用请覆盖）。
+  Compose 给了演示默认值，正式使用请覆盖）、`WHEEL_BUSY_TIMEOUT`（SQLite 写忙时的
+  短等毫秒数，默认 5000；设为 0 表示不等待、提交当场退回，不跳错误页）。
 
 启动后首页有两个**一键示例**：
 
@@ -51,7 +52,7 @@ python3 -m pip install -r requirements.txt   # 本机自测用：另需 pytest
 
 ```bash
 python3 -m pytest tests/ -q
-# 19 passed
+# 28 passed
 ```
 
 ---
@@ -121,6 +122,33 @@ python3 -m pytest tests/ -q
   “最多只能连做 0 步……”。
 - 回报的实测值**不做限值拦截**：真实量具读数可能已越限，正是需要保留并诊断的情形。
 
+### 2.4 退回、暂存与并发（本次修复）
+
+针对“零步复测被退回后表单跳回领单步数、实测变旧读数；数据库忙时跳错误页”等问题，
+回报链路现在满足：
+
+1. **未入账必说明原因且原进度不动**：步数越界、实测缺填/非数值、SQLite 忙、
+   单据已报结等任何未入账情形，都以 303 回到本工单详情页并 flash
+   “本次回报未入账：……”，放行单保持 `open`、工单进度与已入账读数一行不改，
+   不出现 500 错误页。
+2. **本标签页录入暂存（`sessionStorage`）**：回报表单的实做步数（含 0 步复测）、
+   每根辐条已填读数与备注，在每次输入/提交时写入本标签页独立的草稿
+   （键含一次性 `tabId`，`sessionStorage` 不跨标签页共享）。服务端退回或手动刷新后，
+   原单回报表单自动原样恢复，师傅补填后**主动重提**即可。成功入账且内容一致时草稿静默清除。
+3. **同单两标签页各恢复各的**：两个标签页的 `tabId` 与草稿互不可见，互不覆盖。
+4. **SQLite 忙两种策略**：连接 `PRAGMA busy_timeout`（默认 5000ms，可用
+   `WHEEL_BUSY_TIMEOUT` 调整，0=不等）。锁在窗口内释放则短等后正常入账；
+   超时仍忙则捕获 `SQLITE_BUSY/LOCKED` 当场退回，提示“数据库正忙……请稍后主动重提”，
+   未受理的提交不写任何数据。
+5. **另一端已报结的并列核对**：本页草稿对应的放行单已被另一端回报（或本页旧单重报）时，
+   草稿不静默丢弃：详情页渲染**核对面板**，逐辐条并列“已入账实测”与“本页未采纳实测”，
+   并对照实做步数与备注、标出差异项；师傅确认后手动清除本页录入，再对下一张放行单另填。
+   服务端仍以 `UPDATE ... WHERE status='open'` 的 `rowcount` 保证只有一份回报入账。
+
+前端逻辑位于 `wheel_release/static/report_draft.js`（无框架、离线可用），
+纯函数部分同时可在 Node 下单测；详情页通过 `#report-state-data` JSON 数据岛
+把辐条与放行单（含已入账 `report`）提供给脚本。
+
 ---
 
 ## 3. 实现结构
@@ -139,11 +167,14 @@ python3 -m pytest tests/ -q
 │   ├── web.py                # 蓝图路由、表单/JSON 解析与校验、Flash
 │   ├── sample.py             # 两个核对过数值的示例工单
 │   ├── templates/             # base / index / order_form / order_detail / 404
-│   └── static/style.css      # 全部样式（无外部 CDN，离线可用）
+│   └── static/
+│       ├── style.css          # 全部样式（无外部 CDN，离线可用）
+│       └── report_draft.js    # 本标签页草稿暂存、退回恢复、已报结并列核对
 └── tests/
     ├── conftest.py
-    ├── test_logic.py         # 7 个核心算法用例
-    └── test_web.py           # 12 个 Flask+SQLite 全流程用例
+    ├── test_logic.py          # 7 个核心算法用例
+    ├── test_web.py            # 12 个 Flask+SQLite 全流程用例
+    └── test_report_fix.py     # 9 个退回/持锁/两页交错/前端暂存专项用例
 ```
 
 ### 数据表（SQLite，`wheel_release/db.py`）
@@ -160,7 +191,8 @@ python3 -m pytest tests/ -q
 
 数据库路径由 `WHEEL_DB_PATH` 控制，默认 `<仓库>/data/wheel.db`；
 启动时自动建目录、建表（`CREATE TABLE IF NOT EXISTS`）。请求级连接挂在 Flask `g` 上，
-`PRAGMA foreign_keys=ON`、`busy_timeout=5000`，请求结束自动关闭。
+`PRAGMA foreign_keys=ON`、`busy_timeout` 由 `WHEEL_BUSY_TIMEOUT` 控制（默认 5000ms，
+0=立即退回），请求结束自动关闭；写忙超时在路由层捕获并友好退回，不抛 500。
 
 ### 页面与接口
 
@@ -184,18 +216,34 @@ JSON 形态见 `tests/test_web.py` 的 `HAPPY_JSON` 与 `normalize_order_payload
 
 ## 4. 实测记录（本次交付前实际执行）
 
-> 环境：Linux x86_64，Python 3.11.2；沙箱初始无 Flask/pytest/pip/Docker，
-> 已通过官方 get-pip 引导 pip 并 `pip install --user Flask==3.0.3 pytest==8.3.3 gunicorn==22.0.0`。
+> 环境：Linux x86_64，Python 3.11.2 / Node v22.23.4；沙箱初始无 Flask/pytest/pip/Docker，
+> 已通过官方 get-pip 引导 pip 并
+> `pip install --user Flask==3.0.3 pytest==8.3.3 gunicorn==22.0.0 PyYAML==6.0.2`。
 
 ### 4.1 自动化测试
 
 ```
 $ python3 -m pytest tests/ -q
-...................                                                       [100%]
-19 passed in 0.74s
+............................                                              [100%]
+28 passed in 1.95s
 ```
 
-覆盖：
+原有 19 个用例（7 算法 + 12 Web/DB）全部保留通过；新增 `tests/test_report_fix.py` 9 个用例：
+
+- **退回后补填**：缺读数 / 步数越界 / 零步复测缺读数被退回时，放行单仍 `open`、
+  进度与测量行不增，flash 含“本次回报未入账 + 原因 + 录入保留可重提”，原单重提即入账。
+- **持锁退回**：另一连接 `BEGIN IMMEDIATE` 持写锁且 `WHEEL_BUSY_TIMEOUT=0` 时，
+  回报/开单均 303 友好退回（无 500），提示“数据库正忙”，锁释放后主动重提成功；
+  另有用例验证锁在 3s 等待窗口内释放时短等约 0.5s 后正常入账。
+- **两页交错回报**：两个 app/客户端指向同一 SQLite 卷，A 页先报结、B 页晚到提交
+  被幂等退回（303 锚点 `#reconcile-<pid>`），库中只有 A 的一份测量（6 行），
+  进度=2、done=2、备注均为 A 的内容。
+- **数据岛与脚本**：详情页 `#report-state-data` JSON 含全部辐条与放行单
+  （open 时 `report=null`，reported 时带 done/note/readings），并引用 `report_draft.js`。
+- **前端 Node 单测**：`sessionStorage` 替身验证两标签页 `tabId`/草稿隔离、
+  刷新后同页草稿仍在、读数数值容差比对、核对模型逐辐条对齐与 HTML 转义。
+
+历史覆盖（保持有效）：
 
 - 算法：正常示例 4 步全安全且端点贴限；风险示例首前缀双辐条越限
   （A1→97 低于 100、A2→142 高于 140）；首个不安全前缀截断连做
@@ -256,11 +304,33 @@ WHEEL_DB_PATH=/tmp/wheel-gun/gun.db \
 
 ### 4.4 改动核对
 
-- 全部 Python 文件 `python3 -m py_compile` 通过。
+- 全部 Python 文件 `python3 -m py_compile` 通过；`report_draft.js` 通过
+  `node --check` 与 Node 单测（pytest 内自动调用，无 node 时 skip）。
 - 最终工作区不含运行期 `data/`、测试库或示例数据库（自测全部使用 `/tmp` 或
   pytest 的 `tmp_path`）；`__pycache__/`、`.pytest_cache/` 已被 `.gitignore` 忽略。
 - 应用不依赖任何外部 CDN/字体/前端框架，模板与静态资源均在包内，
   容器内离线渲染。
+
+### 4.5 本次修复手工冒烟（Flask 开发服务器 + curl + 临时 SQLite）
+
+- **退回后补填**：`POST /permits/1/report done=0` 仅带 2 根读数 → 303 回详情页，
+  flash“本次回报未入账：辐条 S3…S6 的实测张力不是有效数字…已填步数、读数与备注均保留”，
+  库中单据仍 `open/done=NULL`、工单 `progress=0`、无 report 测量行；补齐 6 根读数重提
+  → “回报成功”，单据 `reported`、进度 2、读数落库。
+- **持锁退回**：`WHEEL_BUSY_TIMEOUT=0` 起服务，外部连接 `BEGIN IMMEDIATE` 持锁期间
+  POST 回报 → 303（非 500）+ flash“数据库正忙（写锁被占用…）…请稍后主动重提”，
+  页面仍是原单回报表单；锁释放后原表单重提 → 回报成功、进度推进。
+- **旧单/另一端已报结**：对已 reported 单据再 POST → 303  Location 带
+  `#reconcile-1`，flash 引导查看并列核对；数据岛 `report.readings` 为已入账值。
+- **前端 DOM 装置（Node 最小 DOM mock 驱动 `init()`）**：① open 单刷新后恢复
+  `done=0`、备注与两根读数，改填后草稿同步更新；② 两个标签页 tabId 不同、
+  草稿互不可见，同页刷新后 tabId 与草稿保留；③ 已报结单渲染核对面板
+  （入账值 115 / 本页值 112 并列、差异标记、清除按钮、“下一张单另填”入口、
+  锚点 `id="reconcile-7"`），点清除后草稿与面板移除；④ 草稿与入账内容一致时
+  静默清除且不渲染面板。
+- **gunicorn 等价验证**：以 Dockerfile 同参数
+  `gunicorn -b 127.0.0.1:8023 -w 2 --timeout 60 wsgi:app` 启动，
+  `/healthz` 200、示例 K=4、开单 303、详情页正常加载 `report_draft.js`。
 
 ---
 
@@ -277,8 +347,8 @@ WHEEL_DB_PATH=/tmp/wheel-gun/gun.db \
 3. **工单配置建单后不可编辑/删除**：当前流程是“录入 → 推演 → 开单 → 回报”，
    步骤/区间/限值一旦建单即固定（保证历史推演可复现）；如需改工艺数据，
    目前可新建工单或用示例/表单重新录入。后续可加“草稿编辑/作废工单”。
-4. **单机 SQLite**：已加外键与 `busy_timeout`、部分唯一索引兜底；
-   gunicorn 2 worker 下演示无压力，但不适合多机/高并发；如需可换 Postgres。
+4. **单机 SQLite**：已加外键与可配置 `busy_timeout`（默认 5s 短等、超时友好退回）、
+   部分唯一索引兜底；gunicorn 2 worker 下演示无压力，但不适合多机/高并发；如需可换 Postgres。
 5. **风险处置闭环在 UI 上止于预警**：K=0 时页面给出辐条、方向、投影与步骤，
    读数/进度保留；物理调整后的新读数需通过“新工单”或后续可开单流程录入。
    若希望在 blocked 态直接“补录复测读数（不开新单）”，可加一个
@@ -288,3 +358,10 @@ WHEEL_DB_PATH=/tmp/wheel-gun/gun.db \
    可升级为概率/蒙特卡洛或带测量不确定度的判定。
 7. 前端矩阵在辐条/步骤很多时输入框较多（上限 24×12×2），已做横向滚动；
    后续可改为分步向导或动态增删行的 JS 矩阵。
+8. **录入草稿只在本标签页 `sessionStorage`**：关掉标签页/浏览器后草稿不保留
+   （已入账数据不受影响，仍在 SQLite 卷内）；同机多标签页隔离满足需求，
+   但跨设备/跨浏览器的“断点续填”需要服务端草稿表，本次未做。
+9. **核对面板依赖页面 JavaScript**：禁用 JS 时服务端 flash 仍会说明“未入账/已报结”，
+   且放行单历史与测量记录表始终展示已入账数据；但并列差异核对面板不会渲染。
+10. **未做真实浏览器自动化 E2E**：前端行为以 Node 最小 DOM 装置 + pytest 覆盖，
+    沙箱无浏览器/Playwright；正式验收建议补一条 Playwright 双标签页 E2E。

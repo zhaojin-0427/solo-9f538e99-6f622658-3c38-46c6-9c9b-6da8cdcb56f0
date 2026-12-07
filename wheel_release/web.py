@@ -33,6 +33,16 @@ _EFF_KEY_RE = re.compile(r"^eff_(\d+)_(\d+)_(lo|hi)$")
 _STEP_NAME_RE = re.compile(r"^step_name_(\d+)$")
 
 
+def _is_sqlite_busy(exc: sqlite3.Error) -> bool:
+    """识别 SQLITE_BUSY(5)/SQLITE_LOCKED(6)：写锁占用或表锁。"""
+    code = getattr(exc, "sqlite_errorcode", None)
+    name = getattr(exc, "sqlite_errorname", "") or ""
+    if code in (5, 6) or name in ("SQLITE_BUSY", "SQLITE_LOCKED"):
+        return True
+    text = str(exc).lower()
+    return "database is locked" in text or "database table is locked" in text
+
+
 # ---------------------------------------------------------------------------
 # 视图装配
 # ---------------------------------------------------------------------------
@@ -440,6 +450,19 @@ def permit_create(order_id: int) -> Any:
     except sqlite3.IntegrityError:
         flash("已有一张未回报放行单（数据库唯一约束兜底），请先回报后再开新单。", "error")
         return redirect(url_for("wheel.order_detail", order_id=order_id, _anchor="permit-panel"), code=303)
+    except sqlite3.Error as exc:
+        if _is_sqlite_busy(exc):
+            db.rollback()
+            flash(
+                "放行单未受理：数据库正忙（写锁被占用），本次领取步数未入账，"
+                "单据状态保持不变，请稍后主动重试。",
+                "error",
+            )
+            return redirect(
+                url_for("wheel.order_detail", order_id=order_id, _anchor="release-panel"),
+                code=303,
+            )
+        raise
 
     permit = dbmod.get_permit(db, pid)
     flash(
@@ -462,11 +485,13 @@ def permit_report(permit_id: int) -> Any:
     # 旧单重报：幂等忽略，绝不改读数与进度
     if permit["status"] == "reported":
         flash(
-            f"放行单 {permit['permit_no']} 已回报过；旧单重报不改变读数与进度。",
-            "info",
+            f"本次回报未入账：放行单 {permit['permit_no']} 已回报过，"
+            "旧单重报不改变读数与进度；本页已并列展示已入账回报与本页未采纳的录入供核对，"
+            "请在下方对下一张放行单另填。",
+            "warning",
         )
         return redirect(
-            url_for("wheel.order_detail", order_id=order_id, _anchor=f"permit-{permit_id}"),
+            url_for("wheel.order_detail", order_id=order_id, _anchor=f"reconcile-{permit_id}"),
             code=303,
         )
 
@@ -478,12 +503,15 @@ def permit_report(permit_id: int) -> Any:
     try:
         done = int(raw_done)
     except ValueError:
-        flash("请选择实际做到的步数。", "error")
+        flash("本次回报未入账：请选择实际做到的步数（含 0 步复测）。", "error")
         return redirect(url_for("wheel.order_detail", order_id=order_id, _anchor="report-panel"), code=303)
 
     claim = int(permit["claim"])
     if not 0 <= done <= claim:
-        flash(f"实际完成步数必须在 0～{claim} 之间（领了 {claim} 步）。", "error")
+        flash(
+            f"本次回报未入账：实际完成步数必须在 0～{claim} 之间（领了 {claim} 步）。",
+            "error",
+        )
         return redirect(url_for("wheel.order_detail", order_id=order_id, _anchor="report-panel"), code=303)
 
     readings: dict[int, float] = {}
@@ -502,7 +530,11 @@ def permit_report(permit_id: int) -> Any:
         readings[sid] = value
 
     if errors or len(readings) != len(bundle["spokes"]):
-        flash("；".join(errors) or "请填写全部辐条的实测张力后再回报。", "error")
+        flash(
+            "本次回报未入账：" + ("；".join(errors) if errors else "请填写全部辐条的实测张力后再回报。")
+            + " 已填步数、读数与备注均保留在本页，可直接补填后重提。",
+            "error",
+        )
         return redirect(url_for("wheel.order_detail", order_id=order_id, _anchor="report-panel"), code=303)
 
     note = (request.form.get("note") or "").strip()
@@ -512,13 +544,28 @@ def permit_report(permit_id: int) -> Any:
         )
     except dbmod.PermitAlreadyReported:
         flash(
-            f"放行单 {permit['permit_no']} 已回报过；旧单重报不改变读数与进度。",
-            "info",
+            f"本次回报未入账：放行单 {permit['permit_no']} 已回报过（可能在另一端已报结原单），"
+            "旧单重报不改变读数与进度；本页已并列展示已入账回报与本页未采纳的录入供核对，"
+            "请在下方对下一张放行单另填。",
+            "warning",
         )
         return redirect(
-            url_for("wheel.order_detail", order_id=order_id, _anchor=f"permit-{permit_id}"),
+            url_for("wheel.order_detail", order_id=order_id, _anchor=f"reconcile-{permit_id}"),
             code=303,
         )
+    except sqlite3.Error as exc:
+        if _is_sqlite_busy(exc):
+            db.rollback()
+            flash(
+                "本次回报未入账：数据库正忙（写锁被占用，已短等仍未取得锁），"
+                "放行单仍为未回报、进度与读数均未改变；本页录入已保留，请稍后主动重提。",
+                "error",
+            )
+            return redirect(
+                url_for("wheel.order_detail", order_id=order_id, _anchor="report-panel"),
+                code=303,
+            )
+        raise
 
     refreshed = _bundle(db, order_id)
     plan = refreshed["plan"]

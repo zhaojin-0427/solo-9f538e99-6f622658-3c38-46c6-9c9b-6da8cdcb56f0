@@ -105,7 +105,12 @@ def get_db() -> sqlite3.Connection:
         conn = sqlite3.connect(current_app.config["DATABASE"])
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 5000")
+        # SQLite 写锁冲突时先短等（毫秒）；超时仍拿不到锁则由路由当场退回，
+        # 而不是抛出 500 错误页。设为 0 表示不等待、立即退回。
+        # PRAGMA 不接受绑定参数，这里经 int() 强转后内插，无注入面
+        conn.execute(
+            f"PRAGMA busy_timeout = {int(current_app.config.get('BUSY_TIMEOUT_MS', 5000))}"
+        )
         g.db = conn
     return g.db
 

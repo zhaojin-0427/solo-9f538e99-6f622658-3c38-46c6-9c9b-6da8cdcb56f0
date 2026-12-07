@@ -366,6 +366,22 @@ input[aria-invalid="true"] { border-color: var(--bad); }
 .reading-list { margin: 8px 0 0; padding-left: 18px; columns: 2; font-size: 13px; color: var(--ink-soft); }
 .reading-list li { break-inside: avoid; }
 
+/* ---------- Reconciliation（另一端已报结的并列核对） ---------- */
+.reconcile-card { border-top: 4px solid var(--warn); }
+.reconcile-meta {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px; margin: 12px 0 16px;
+}
+.reconcile-meta > div {
+  display: flex; flex-direction: column; gap: 2px;
+  background: #f8fafc; border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px; font-size: 14px;
+}
+.reconcile-meta .reconcile-note span:last-child { word-break: break-all; }
+.reconcile-table .row-diff { background: #fff7ed !important; }
+.reconcile-table td:nth-child(2) { color: var(--ok); font-weight: 600; }
+.reconcile-table td:nth-child(3) { color: var(--warn); font-weight: 600; }
+
 /* ---------- Responsive ---------- */
 @media (max-width: 900px) {
   .hero { grid-template-columns: 1fr; }

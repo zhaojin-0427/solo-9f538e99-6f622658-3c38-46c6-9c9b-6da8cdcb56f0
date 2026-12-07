@@ -23,6 +23,8 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         DATABASE=os.environ.get(
             "WHEEL_DB_PATH", os.path.join(project_root, "data", "wheel.db")
         ),
+        # SQLite 写忙时的短等毫秒数；0 = 不等待直接退回。可用环境变量调小以便当场退回。
+        BUSY_TIMEOUT_MS=int(os.environ.get("WHEEL_BUSY_TIMEOUT", "5000")),
         MAX_CONTENT_LENGTH=8 * 1024 * 1024,
     )
     if config:
